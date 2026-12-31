@@ -329,8 +329,8 @@ function readEvidence(directory, profile, target, expected, policy) {
   requireValue(receipt.schema === 1 && receipt.profile === profile && receipt.target === target,
     'Artifact receipt identity mismatch');
   for (const key of ['sha', 'tree', 'run']) requireValue(receipt[key] === expected[key], 'Stale/mixed artifact: ' + key);
-  requireValue(receipt.attempt === expected.attempt,
-    'Stale/mixed artifact: attempt. Re-run all jobs; partial reruns cannot reuse earlier producer attempts.');
+  const producerAttempt = expected.producerAttempts?.[target] ?? expected.attempt;
+  requireValue(receipt.attempt === producerAttempt, 'Stale/mixed artifact: producer attempt');
   sameList(Object.keys(receipt.files || {}), filesFor(profile, target), 'Incomplete artifact receipt');
   const evidence = new Map();
   for (const name of filesFor(profile, target)) {
@@ -338,12 +338,21 @@ function readEvidence(directory, profile, target, expected, policy) {
     requireValue(receipt.files[name] === digest(bytes), 'Artifact digest mismatch: ' + name);
     evidence.set(name, bytes.toString('utf8'));
   }
-  checkProvenance(evidence.get(prefix + '-provenance.txt'), expected, profile, target, policy);
-  return {prefix, evidence, receipt: digest(receiptBytes)};
+  checkProvenance(evidence.get(prefix + '-provenance.txt'), {...expected, attempt: producerAttempt}, profile, target, policy);
+  return {prefix, evidence, receipt: digest(receiptBytes), producerAttempt};
 }
 
 function audit(root, directory, profile, expected, policy) {
   requireValue(policy.schema === 1 && TARGETS[profile], 'Unsupported coverage policy/profile');
+  if (expected.producerAttempts !== undefined) {
+    requireValue(expected.producerAttempts && typeof expected.producerAttempts === 'object'
+      && !Array.isArray(expected.producerAttempts), 'Invalid coverage producer attempts');
+    sameList(Object.keys(expected.producerAttempts), TARGETS[profile], 'Incomplete coverage producer attempts');
+    for (const attempt of Object.values(expected.producerAttempts)) {
+      requireValue(typeof attempt === 'string' && /^[1-9]\d*$/.test(attempt)
+        && BigInt(attempt) <= BigInt(expected.attempt), 'Invalid coverage producer attempt');
+    }
+  }
   const inventory = profile === 'tooling' ? policy.tooling_inventory : policy.source_inventory;
   const sourceRoot = profile === 'tooling' ? 'tools/fs2-dev/src/' : 'src/';
   sameList(expected.sources.filter(p => p.startsWith(sourceRoot)), inventory, 'Source inventory requires review');
@@ -351,7 +360,7 @@ function audit(root, directory, profile, expected, policy) {
   const failures = [];
   for (const target of TARGETS[profile]) {
     try {
-    const {prefix, evidence, receipt} = readEvidence(directory, profile, target, expected, policy);
+    const {prefix, evidence, receipt, producerAttempt} = readEvidence(directory, profile, target, expected, policy);
     const manifest = new Map();
     for (const row of evidence.get(prefix + '-source.sha256').trimEnd().split(/\r?\n/)) {
       const match = /^([a-f0-9]{64}) [ *](.+)$/.exec(row);
@@ -489,7 +498,7 @@ function audit(root, directory, profile, expected, policy) {
           }})),
       };
     }
-    platforms.push({target, lines: parsed.totals, llvm: totals, diagnostics, missed_locations: gaps,
+    platforms.push({target, producer_attempt: producerAttempt, lines: parsed.totals, llvm: totals, diagnostics, missed_locations: gaps,
       lcov_summary_differences: parsed.summaries, receipt, ...(branches ? {branches} : {})});
     } catch (error) {
       failures.push({target, message: error.message});
@@ -535,6 +544,7 @@ function render(report) {
   return [
     '# Coverage evidence: ' + report.profile, '',
     'SHA: ' + report.sha + '; Rust ' + report.toolchain + '; run ' + report.run + ', attempt ' + report.attempt + '.',
+    '', 'Producer attempts: ' + report.platforms.map(p => p.target + ': ' + p.producer_attempt).join('; ') + '.',
     '', 'Scope: ' + report.scope + '.', '',
     header, separator, ...rows,
     '', 'Merged unique lines: ' + formatCount(report.merged_unique_lines) + '. ' + report.line_gate + '.',
@@ -558,9 +568,10 @@ function renderFailure(report) {
       run: report.run, attempt: report.attempt, upstream_result: report.upstream_result,
       failures: report.failures, completed_targets: report.completed_targets,
     }, null, 2)) + '</pre>', '',
-    'Recovery: fix the reported cause, then choose **Re-run all jobs**. Partial reruns',
-    'cannot reuse artifacts from an earlier attempt. Do not delete receipts or relax',
-    'identity checks to make an incomplete collection pass.', '',
+    'Recovery: fix the reported cause, then re-run failed jobs. Successful producers',
+    'can retain their original artifacts in workflows that select producer attempts.',
+    'If required artifacts have expired or are missing, choose **Re-run all jobs**.',
+    'Do not delete receipts or relax identity checks to make an incomplete collection pass.', '',
   ].join('\n');
 }
 function writeSummary(report, env) {
@@ -585,6 +596,7 @@ function main(args = process.argv.slice(2), root = process.cwd(), env = process.
     if (command === 'seal') {
       seal(root, profile, argument, expected);
     } else {
+      if (env.COVERAGE_PRODUCER_ATTEMPTS) expected.producerAttempts = JSON.parse(env.COVERAGE_PRODUCER_ATTEMPTS);
       const report = audit(root, path.resolve(root, argument), profile, expected, policy);
       requireValue(env.COVERAGE_JOB_RESULT === 'success', 'Native coverage jobs did not all succeed: ' + env.COVERAGE_JOB_RESULT);
       const output = writeSummary(report, env);

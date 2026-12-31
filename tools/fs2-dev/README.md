@@ -24,6 +24,16 @@ JSON and LCOV files; it does not authenticate their origin by itself.
 Authoritative CI acceptance additionally requires the sealed collector's exact
 SHA, tree, target, toolchain, run, attempt, source-manifest, and digest checks.
 
+In `ci.yml`, **Re-run failed jobs** reuses coverage from successful producer jobs
+in the same workflow run. The collector reads GitHub's job history to identify
+each target's original producing attempt, including jobs copied into later
+attempts without executing again. It downloads that exact artifact and checks
+its receipt and provenance against the selected attempt; revision, tree, source,
+compiler and digest checks still apply. The collection summary records both the
+current collection attempt and every target's producer attempt. A newer failed
+producer cannot fall back to older evidence. If required artifacts have expired
+after 14 days or were deleted, use **Re-run all jobs** to regenerate them.
+
 ## Native coverage reproducibility
 
 Set `CARGO_INCREMENTAL=0` explicitly for every native coverage build, including

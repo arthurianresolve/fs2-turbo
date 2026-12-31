@@ -32,7 +32,7 @@ jobs:
       - id: matrix
         run: cargo xtask matrix --github-output "$GITHUB_OUTPUT"
       - name: Test coverage evidence integrity and merge policy
-        run: node --test .github/scripts/coverage-audit.test.cjs .github/scripts/coverage-relocate.test.cjs .github/scripts/codecov-handoff.test.cjs
+        run: node --test .github/scripts/coverage-artifacts.test.cjs .github/scripts/coverage-audit.test.cjs .github/scripts/coverage-relocate.test.cjs .github/scripts/codecov-handoff.test.cjs
 
   check:
     needs: support-matrix
@@ -264,7 +264,7 @@ jobs:
         shell: bash
         run: bash .github/scripts/coverage-provenance.sh verify "coverage-${{ matrix.target }}"
       - name: Test coverage collector on this native OS
-        run: node --test .github/scripts/coverage-audit.test.cjs .github/scripts/coverage-relocate.test.cjs .github/scripts/codecov-handoff.test.cjs
+        run: node --test .github/scripts/coverage-artifacts.test.cjs .github/scripts/coverage-audit.test.cjs .github/scripts/coverage-relocate.test.cjs .github/scripts/codecov-handoff.test.cjs
       - name: Seal complete primary evidence
         run: node .github/scripts/coverage-audit.cjs seal primary "${{ matrix.target }}"
       - name: Retain coverage evidence and failure diagnostics
@@ -293,36 +293,47 @@ jobs:
     name: Complete primary coverage evidence
     needs: [coverage, tooling_check]
     if: always()
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
       COVERAGE_JOB_RESULT: ${{ needs.coverage.result == 'success' && needs.tooling_check.result == 'success' && 'success' || 'failure' }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Require fs2-dev checks before accepting library evidence
         env:
           TOOLING_JOB_RESULT: ${{ needs.tooling_check.result }}
         run: node -e 'if (process.env.TOOLING_JOB_RESULT !== "success") { throw new Error("fs2-dev checks did not pass"); }'
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Select primary coverage producer artifacts
         if: ${{ !cancelled() }}
+        id: primary_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs primary
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: target/coverage-inputs/coverage-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: target/coverage-inputs/coverage-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.aarch64_apple_darwin }}
           path: target/coverage-inputs/coverage-aarch64-apple-darwin
       - name: Validate coverage evidence
         if: ${{ !cancelled() }}
         id: audit
+        env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.primary_artifacts.outputs.attempts }}
         run: node .github/scripts/coverage-audit.cjs collect primary target/coverage-inputs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.audit.outputs.report_directory != '' }}
@@ -337,6 +348,9 @@ jobs:
     name: Validate isolated region-aware Codecov ingestion
     needs: [coverage, coverage_complete, coverage_tooling, tooling_coverage_complete]
     if: ${{ (github.event_name == 'workflow_dispatch' && github.repository == 'arthurianresolve/fs2-turbo' && contains(fromJSON('["refs/heads/dev","refs/heads/1.0.0"]'), github.ref)) && needs['coverage_tooling'].result == 'success' && needs['tooling_coverage_complete'].result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -349,38 +363,51 @@ jobs:
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
         run: node -e 'if (!process.env.CODECOV_TOKEN) { throw new Error("Missing CODECOV_TOKEN"); }'
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Select primary coverage producer artifacts
         if: ${{ !cancelled() }}
+        id: primary_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs primary
+      - name: Select tooling coverage producer artifacts
+        if: ${{ !cancelled() }}
+        id: tooling_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs tooling
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: coverage/coverage-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: coverage/coverage-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.aarch64_apple_darwin }}
           path: coverage/coverage-aarch64-apple-darwin
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: coverage/coverage-tooling-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: coverage/coverage-tooling-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.aarch64_apple_darwin }}
           path: coverage/coverage-tooling-aarch64-apple-darwin
       - name: Revalidate fs2-dev coverage for Codecov
         env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.tooling_artifacts.outputs.attempts }}
           COVERAGE_JOB_RESULT: ${{ needs['coverage_tooling'].result }}
         if: ${{ !cancelled() }}
         id: audit_tooling
@@ -395,6 +422,8 @@ jobs:
       - name: Recheck validation uploads against their exact source and attempt
         if: ${{ !cancelled() }}
         id: audit
+        env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.primary_artifacts.outputs.attempts }}
         run: node .github/scripts/coverage-audit.cjs collect primary coverage
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.audit.outputs.report_directory != '' }}
@@ -568,6 +597,9 @@ jobs:
         (github.event_name == 'pull_request' &&
          contains(fromJSON('["dev","1.0.0"]'), github.base_ref))
       )
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -576,24 +608,32 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Select tooling coverage producer artifacts
         if: ${{ !cancelled() }}
+        id: tooling_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs tooling
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: target/coverage-inputs/coverage-tooling-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: target/coverage-inputs/coverage-tooling-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.aarch64_apple_darwin }}
           path: target/coverage-inputs/coverage-tooling-aarch64-apple-darwin
       - name: Validate coverage evidence
         if: ${{ !cancelled() }}
         id: audit
+        env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.tooling_artifacts.outputs.attempts }}
         run: node .github/scripts/coverage-audit.cjs collect tooling target/coverage-inputs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.audit.outputs.report_directory != '' }}
@@ -675,6 +715,9 @@ jobs:
         (github.event_name == 'pull_request' &&
          contains(fromJSON('["dev","1.0.0"]'), github.base_ref))
       )
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
@@ -683,19 +726,27 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Select extended coverage producer artifacts
         if: ${{ !cancelled() }}
+        id: extended_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs extended
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: ${{ !cancelled() && steps.extended_artifacts.outcome == 'success' }}
         with:
-          name: coverage-extended-x86_64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.extended_artifacts.outputs.x86_64_apple_darwin }}
           path: target/coverage-inputs/coverage-extended-x86_64-apple-darwin
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.extended_artifacts.outcome == 'success' }}
         with:
-          name: coverage-extended-aarch64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.extended_artifacts.outputs.aarch64_unknown_linux_gnu }}
           path: target/coverage-inputs/coverage-extended-aarch64-unknown-linux-gnu
       - name: Validate coverage evidence
         if: ${{ !cancelled() }}
         id: audit
+        env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.extended_artifacts.outputs.attempts }}
         run: node .github/scripts/coverage-audit.cjs collect extended target/coverage-inputs
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() && steps.audit.outputs.report_directory != '' }}
@@ -709,46 +760,62 @@ jobs:
     name: Publish release coverage
     needs: [coverage, coverage_complete, coverage_tooling, tooling_coverage_complete]
     if: ${{ (github.repository == 'arthurianresolve/fs2-turbo' && github.ref == 'refs/heads/1.0.0' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'schedule')) && needs['coverage_tooling'].result == 'success' && needs['tooling_coverage_complete'].result == 'success' }}
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+      - name: Select primary coverage producer artifacts
         if: ${{ !cancelled() }}
+        id: primary_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs primary
+      - name: Select tooling coverage producer artifacts
+        if: ${{ !cancelled() }}
+        id: tooling_artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node .github/scripts/coverage-artifacts.cjs tooling
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: coverage/coverage-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: coverage/coverage-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.primary_artifacts.outcome == 'success' }}
         with:
-          name: coverage-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.primary_artifacts.outputs.aarch64_apple_darwin }}
           path: coverage/coverage-aarch64-apple-darwin
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_unknown_linux_gnu }}
           path: coverage/coverage-tooling-x86_64-unknown-linux-gnu
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-x86_64-pc-windows-msvc-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.x86_64_pc_windows_msvc }}
           path: coverage/coverage-tooling-x86_64-pc-windows-msvc
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tooling_artifacts.outcome == 'success' }}
         with:
-          name: coverage-tooling-aarch64-apple-darwin-attempt-${{ github.run_attempt }}
+          name: ${{ steps.tooling_artifacts.outputs.aarch64_apple_darwin }}
           path: coverage/coverage-tooling-aarch64-apple-darwin
       - name: Revalidate fs2-dev coverage for Codecov
         if: ${{ !cancelled() }}
         id: publication_audit_tooling
         env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.tooling_artifacts.outputs.attempts }}
           COVERAGE_JOB_RESULT: ${{ needs['coverage_tooling'].result }}
         run: node .github/scripts/coverage-audit.cjs collect tooling coverage
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -762,6 +829,7 @@ jobs:
         if: ${{ !cancelled() }}
         id: publication_audit
         env:
+          COVERAGE_PRODUCER_ATTEMPTS: ${{ steps.primary_artifacts.outputs.attempts }}
           COVERAGE_JOB_RESULT: ${{ needs.coverage.result }}
         run: node .github/scripts/coverage-audit.cjs collect primary coverage
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
