@@ -32,13 +32,16 @@ function validateHandoff(job, flagPrefix) {
   assert.equal(tooling.length, platforms.length, 'exactly three tooling artifacts are required');
   const audit = steps.findIndex(step => /^ {8}run: node \.github\/scripts\/coverage-audit\.cjs collect tooling coverage$/m.test(step));
   assert.notEqual(audit, -1, 'tooling evidence must be revalidated');
+  assert.match(steps[audit], /^ {10}COVERAGE_PRODUCER_ATTEMPTS: \$\{\{ steps\.tooling_artifacts\.outputs\.attempts \}\}$/m,
+    'tooling audit must use selected producer attempts');
 
   for (const [os, target] of platforms) {
     const directory = `coverage/coverage-tooling-${target}`;
     const matches = tooling.filter(step => input(step, 'path') === directory);
     assert.equal(matches.length, 1, `${target}: one exact download destination is required`);
     const download = matches[0];
-    assert.equal(input(download, 'name'), `coverage-tooling-${target}-attempt-\${{ github.run_attempt }}`, `${target}: artifact name must identify the current attempt`);
+    assert.equal(input(download, 'name'), `\${{ steps.tooling_artifacts.outputs.${target.replaceAll('-', '_')} }}`, `${target}: artifact name must identify the selected producer`);
+    assert.match(download, /steps\.tooling_artifacts\.outcome == 'success'/, 'failed selection must not download all artifacts');
     assert.ok(steps.indexOf(download) < audit, `${target}: download must precede audit`);
     const uploads = steps.filter(step => /(?:^ {6}- |^ {8})uses: codecov\/codecov-action@/m.test(step) && input(step, 'flags') === `${flagPrefix}-${os}`);
     assert.equal(uploads.length, 1, `${target}: one scoped Codecov upload is required`);
@@ -52,22 +55,22 @@ function validateHandoff(job, flagPrefix) {
 
 for (const [name, prefix] of [['codecov_validation', 'tooling-pilot'], ['codecov', 'tooling']]) {
   const job = jobSource(name);
-  test(`${name}: exact-attempt tooling evidence reaches its scoped uploads`, () => {
+  test(`${name}: selected-producer tooling evidence reaches its scoped uploads`, () => {
     validateHandoff(job, prefix);
   });
 
   for (const [os, target] of platforms) {
     test(`${name}: rejects ${os} display labels used as artifact names`, () => {
-      const changed = job.replace(`name: coverage-tooling-${target}-attempt-\${{ github.run_attempt }}`, `name: Download fs2-dev ${os} coverage`);
+      const changed = job.replace(`name: \${{ steps.tooling_artifacts.outputs.${target.replaceAll('-', '_')} }}`, `name: Download fs2-dev ${os} coverage`);
       assert.notEqual(changed, job, 'regression fixture must change the artifact input');
-      assert.throws(() => validateHandoff(changed, prefix), /artifact name must identify the current attempt/);
+      assert.throws(() => validateHandoff(changed, prefix), /artifact name must identify the selected producer/);
     });
   }
 
   test(`${name}: rejects a stale artifact attempt`, () => {
-    const changed = job.replace('name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-${{ github.run_attempt }}', 'name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-1');
+    const changed = job.replace('name: ${{ steps.tooling_artifacts.outputs.x86_64_unknown_linux_gnu }}', 'name: coverage-tooling-x86_64-unknown-linux-gnu-attempt-1');
     assert.notEqual(changed, job);
-    assert.throws(() => validateHandoff(changed, prefix), /artifact name must identify the current attempt/);
+    assert.throws(() => validateHandoff(changed, prefix), /artifact name must identify the selected producer/);
   });
 
   test(`${name}: rejects an upload detached from its downloaded report`, () => {

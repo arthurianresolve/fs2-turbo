@@ -149,6 +149,54 @@ test('stale revision and attempts are rejected', t => {
   f.expected.attempt = '2';
   assert.throws(f.run, /Stale\/mixed/);
 });
+for (const profile of ['primary', 'tooling', 'extended']) {
+  test(profile + ': verified producer attempts support mixed-attempt partial reruns', t => {
+    const f = fixture(t, profile), target = audit.TARGETS[profile].at(-1);
+    const prefix = audit.prefixFor(profile, target), folder = path.join(f.directory, prefix);
+    const provenance = path.join(folder, prefix + '-provenance.txt');
+    fs.writeFileSync(provenance, fs.readFileSync(provenance, 'utf8').replace('run_attempt=1', 'run_attempt=2'));
+    fs.unlinkSync(path.join(folder, prefix + '-receipt.json'));
+    audit.seal(folder, profile, target, {...f.expected, attempt: '2'});
+    f.expected.attempt = '3';
+    f.expected.producerAttempts = Object.fromEntries(audit.TARGETS[profile].map(t => [t, t === target ? '2' : '1']));
+    const report = f.run();
+    assert.equal(report.attempt, '3');
+    assert.equal(report.platforms.find(p => p.target === target).producer_attempt, '2');
+    assert.match(audit.render(report), /Producer attempts:/);
+    f.expected.producerAttempts[target] = '1';
+    assert.throws(f.run, /producer attempt/);
+  });
+}
+for (const [label, change] of [
+  ['missing target', attempts => { delete attempts['x86_64-unknown-linux-gnu']; }],
+  ['unexpected target', attempts => { attempts.extra = '1'; }],
+  ['future attempt', attempts => { attempts['x86_64-unknown-linux-gnu'] = '4'; }],
+  ['invalid attempt', attempts => { attempts['x86_64-unknown-linux-gnu'] = '0'; }],
+]) test('producer attempt maps reject ' + label, t => {
+  const f = fixture(t);
+  f.expected.attempt = '3';
+  f.expected.producerAttempts = Object.fromEntries(audit.TARGETS.primary.map(t => [t, '1']));
+  change(f.expected.producerAttempts);
+  assert.throws(f.run, /coverage producer attempt/);
+});
+for (const fault of ['sha', 'tree', 'run', 'provenance', 'digest']) {
+  test('earlier producer evidence still rejects changed ' + fault, t => {
+    const f = fixture(t), receiptFile = path.join(f.folder, f.prefix + '-receipt.json');
+    f.expected.attempt = '3';
+    f.expected.producerAttempts = Object.fromEntries(audit.TARGETS.primary.map(t => [t, '1']));
+    if (['sha', 'tree', 'run'].includes(fault)) {
+      const receipt = JSON.parse(fs.readFileSync(receiptFile));
+      receipt[fault] = 'wrong';
+      fs.writeFileSync(receiptFile, JSON.stringify(receipt));
+    } else if (fault === 'provenance') {
+      const file = path.join(f.folder, f.prefix + '-provenance.txt');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('run_attempt=1', 'run_attempt=2'));
+      fs.unlinkSync(receiptFile);
+      audit.seal(f.folder, 'primary', audit.TARGETS.primary[0], {...f.expected, attempt: '1'});
+    } else fs.appendFileSync(path.join(f.folder, f.prefix + '.lcov'), '\n');
+    assert.throws(f.run, /Stale\/mixed|provenance mismatch|digest mismatch/);
+  });
+}
 test('new source files require inventory review', t => {
   const f = fixture(t);
   f.expected.sources.push('src/new.rs');
@@ -289,6 +337,13 @@ function outputs(f) {
     GITHUB_OUTPUT: path.join(f.root, 'step-output.txt'), GITHUB_SHA: f.expected.sha,
     GITHUB_RUN_ID: f.expected.run, GITHUB_RUN_ATTEMPT: f.expected.attempt, COVERAGE_JOB_RESULT: 'success'};
 }
+test('collection entrypoint uses the API-selected producer attempts', t => {
+  const f = fixture(t), env = outputs(f);
+  f.expected.attempt = env.GITHUB_RUN_ATTEMPT = '3';
+  env.COVERAGE_PRODUCER_ATTEMPTS = JSON.stringify(Object.fromEntries(audit.TARGETS.primary.map(t => [t, '1'])));
+  assert.equal(audit.main(['collect', 'primary', f.directory], f.root, env, () => f.expected), 0);
+  assert.match(fs.readFileSync(env.GITHUB_STEP_SUMMARY, 'utf8'), /Producer attempts:/);
+});
 for (const profile of Object.keys(audit.TARGETS)) {
   test(profile + ': collection entrypoint emits a complete summary', t => {
     const f = fixture(t, profile), env = outputs(f);
