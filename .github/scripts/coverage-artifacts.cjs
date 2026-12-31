@@ -68,8 +68,14 @@ async function listJobs(env, request = fetch) {
 async function main(args = process.argv.slice(2), env = process.env, request = fetch, root = process.cwd()) {
   requireValue(args.length === 1 && env.GITHUB_OUTPUT, 'Usage: coverage-artifacts.cjs PROFILE');
   const policy = JSON.parse(readRegular(root, '.github/coverage-policy.json'));
+  // PR job metadata identifies the head commit; receipts identify GITHUB_SHA,
+  // the tested merge commit. The collector still checks that exact checkout.
+  const runSha = env.GITHUB_EVENT_NAME === 'pull_request'
+    ? JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8')).pull_request?.head?.sha
+    : env.GITHUB_SHA;
+  requireValue(/^[a-f0-9]{40}$/.test(runSha || ''), 'Invalid workflow run revision');
   const selected = select(args[0], await listJobs(env, request), {
-    sha: env.GITHUB_SHA, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
+    sha: runSha, run: env.GITHUB_RUN_ID, attempt: env.GITHUB_RUN_ATTEMPT,
   }, policy.toolchain);
   const outputs = ['attempts=' + JSON.stringify(selected.attempts),
     ...Object.entries(selected.names).map(([target, name]) => target.replaceAll('-', '_') + '=' + name)];

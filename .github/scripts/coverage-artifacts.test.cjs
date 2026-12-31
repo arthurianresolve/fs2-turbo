@@ -99,4 +99,14 @@ test('entrypoint emits exact artifact names and the attempt map for collectors',
   const attempts = JSON.parse(lines.shift().slice('attempts='.length));
   assert.equal(attempts['aarch64-apple-darwin'], '1');
   assert.ok(lines.includes('aarch64_apple_darwin=coverage-tooling-aarch64-apple-darwin-attempt-1'));
+
+  const event = path.join(root, 'event.json'), prOutput = path.join(root, 'pr-outputs');
+  fs.writeFileSync(event, JSON.stringify({pull_request: {head: {sha: expected.sha}}}));
+  await main(['tooling'], {...env, GITHUB_OUTPUT: prOutput, GITHUB_SHA: 'b'.repeat(40),
+    GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event}, async () => ({ok: true,
+    json: async () => ({jobs: history('tooling')})}), root);
+  assert.equal(fs.readFileSync(prOutput, 'utf8'), fs.readFileSync(output, 'utf8'));
+  fs.writeFileSync(event, '{}');
+  await assert.rejects(main(['tooling'], {...env, GITHUB_OUTPUT: prOutput,
+    GITHUB_EVENT_NAME: 'pull_request', GITHUB_EVENT_PATH: event}, undefined, root), /Invalid workflow run revision/);
 });
