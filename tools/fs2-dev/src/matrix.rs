@@ -522,7 +522,18 @@ fn validate_workflow_job(job_name: &str, job: &Value) -> Result<()> {
             "workflow job {job_name} must be an object"
         )));
     };
-    if job.contains_key("permissions") {
+    let coverage_reader = matches!(
+        job_name,
+        "coverage_complete"
+            | "tooling_coverage_complete"
+            | "extended_coverage_complete"
+            | "codecov_validation"
+            | "codecov"
+    );
+    if job.get("permissions").is_some_and(|permissions| {
+        !coverage_reader
+            || permissions != &serde_json::json!({ "contents": "read", "actions": "read" })
+    }) {
         return Err(invalid_data(format!(
             "workflow job {job_name} may not override token permissions"
         )));
@@ -1535,6 +1546,32 @@ mod tests {
         job_override["jobs"]["test"]["permissions"] = serde_json::json!({ "contents": "write" });
         assert!(validate_workflow_policy(&job_override).is_err());
         job_override["jobs"]["test"]["permissions"] = serde_json::json!({ "contents": "read" });
+        assert!(validate_workflow_policy(&job_override).is_err());
+
+        for job_name in [
+            "coverage_complete",
+            "tooling_coverage_complete",
+            "extended_coverage_complete",
+            "codecov_validation",
+            "codecov",
+        ] {
+            let mut reader = minimal_policy_workflow();
+            reader["jobs"][job_name] = serde_json::json!({
+                "permissions": { "contents": "read", "actions": "read" }
+            });
+            assert!(validate_workflow_policy(&reader).is_ok());
+            for permissions in [
+                serde_json::json!({ "contents": "write", "actions": "read" }),
+                serde_json::json!({ "contents": "read", "actions": "write" }),
+                serde_json::json!({ "contents": "read", "actions": "read", "id-token": "write" }),
+                serde_json::json!({ "contents": "read" }),
+            ] {
+                reader["jobs"][job_name]["permissions"] = permissions;
+                assert!(validate_workflow_policy(&reader).is_err());
+            }
+        }
+        job_override["jobs"]["test"]["permissions"] =
+            serde_json::json!({ "contents": "read", "actions": "read" });
         assert!(validate_workflow_policy(&job_override).is_err());
     }
 
