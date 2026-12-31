@@ -487,7 +487,6 @@ pub(crate) fn run(
 fn single_data<'a>(export: &'a CoverageExport, profile: &str) -> Result<&'a CoverageData> {
     export
         .data
-        .as_slice()
         .first()
         .filter(|_| export.data.len() == 1)
         .ok_or_else(|| {
